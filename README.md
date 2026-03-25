@@ -149,18 +149,5 @@ secure-media-vault/
 - **Storage**: Limited by server capacity
 - **Upload Speed**: Depends on internet connection
 
-## 📝 License
 
-This project is provided as-is for personal and educational use.
 
-## 👨‍💻 Author
-
-Built with ❤️ using Python, Streamlit, and Cryptography
-
-## 🤝 Support
-
-For issues or questions, create a GitHub issue.
-
----
-
-**Start using now:** Deploy and share your link!
