@@ -10,11 +10,8 @@ from database import (
     log_login_session, get_login_sessions,
     search_files, get_file_statistics
 )
-from auth import signup, login, verify_password
-from crypto_utils import (
-    generate_key, encrypt_file, decrypt_file, generate_hash, 
-    compress_data, decompress_data, encrypt_file_compressed, decrypt_file_compressed
-)
+from auth import signup, login, change_password_if_empty, valid_username
+from crypto_utils import generate_hash, encrypt_media, decrypt_media
 from file_handler import save_encrypted_file, get_file_size, delete_encrypted_file
 
 # =============== PAGE CONFIG ===============
@@ -223,8 +220,10 @@ def page_login():
                         st.error("❌ Please fill all fields")
                     elif signup_pass != signup_pass2:
                         st.error("❌ Passwords don't match")
-                    elif len(signup_pass) < 6:
-                        st.error("❌ Password must be at least 6 characters")
+                    elif not valid_username(signup_user):
+                        st.error("Use 3-64 letters, digits, underscores, hyphens or periods for the username.")
+                    elif len(signup_pass) < 12:
+                        st.error("❌ Password must be at least 12 characters")
                     else:
                         if signup(signup_user, signup_pass):
                             st.success("✅ Account created! Please sign in")
@@ -321,7 +320,7 @@ def page_dashboard():
 
 def page_upload():
     st.markdown("<h2>📤 Upload Media</h2>", unsafe_allow_html=True)
-    st.info("Files will be encrypted with AES-256 before storage")
+    st.info("Files will be compressed and encrypted with authenticated Fernet encryption before storage.")
     
     uploaded_files = st.file_uploader(
         "Select images or videos to upload",
@@ -330,7 +329,6 @@ def page_upload():
     )
     
     if uploaded_files and st.button("Encrypt & Upload", type="primary", use_container_width=True):
-        key = generate_key(st.session_state.password)
         uploaded_count = 0
         duplicate_count = 0
         
@@ -355,11 +353,8 @@ def page_upload():
                     duplicate_count += 1
                     continue
                 
-                # Compress
-                compressed_data = compress_data(data)
-                
-                # Encrypt
-                encrypted = encrypt_file(compressed_data, key)
+                # Versioned encryption with a unique salt per uploaded file.
+                encrypted = encrypt_media(data, st.session_state.password)
                 
                 # Save
                 file_id, path = save_encrypted_file(
@@ -416,11 +411,10 @@ def page_my_files():
             """, unsafe_allow_html=True)
             
             # Preview
-            key = generate_key(st.session_state.password)
             try:
                 with open(path, "rb") as f:
                     encrypted_data = f.read()
-                preview_data = decrypt_file_compressed(encrypted_data, key)
+                preview_data = decrypt_media(encrypted_data, st.session_state.password)
                 
                 col1, col2 = st.columns([1, 3])
                 with col1:
@@ -431,7 +425,7 @@ def page_my_files():
                     col_a, col_b = st.columns(2)
                     with col_a:
                         if st.button(f"Decrypt & Download", key=f"dec_{file_id}"):
-                            decrypted = decrypt_file_compressed(encrypted_data, key)
+                            decrypted = decrypt_media(encrypted_data, st.session_state.password)
                             new_hash = generate_hash(decrypted)
                             
                             if new_hash == file_hash:
@@ -516,19 +510,20 @@ def page_profile():
         confirm_password = st.text_input("Confirm Password", type="password")
         
         if st.button("Change Password", type="primary"):
-            if old_password != st.session_state.password:
-                st.error("❌ Current password is incorrect")
-            elif len(new_password) < 6:
-                st.error("❌ Password must be at least 6 characters")
+            if len(new_password) < 12:
+                st.error("Use at least 12 characters for the new password.")
             elif new_password != confirm_password:
-                st.error("❌ Passwords don't match")
+                st.error("Passwords don't match.")
             else:
-                # Update password in DB
-                from auth import hash_password
-                cursor.execute("UPDATE users SET password=? WHERE username=?", (hash_password(new_password), st.session_state.user))
-                conn.commit()
-                st.success("✅ Password changed successfully")
-        
+                result = change_password_if_empty(st.session_state.user, old_password, new_password)
+                if result == "changed":
+                    st.session_state.password = new_password
+                    st.success("Password changed successfully.")
+                elif result == "files_exist":
+                    st.error("Password changes are disabled while files are stored. Back up and verify your media first. Existing files depend on the original password.")
+                else:
+                    st.error("Current password is incorrect.")
+
         st.subheader("Login Sessions")
         sessions = get_login_sessions(st.session_state.user, limit=5)
         for session in sessions:
@@ -555,26 +550,26 @@ def page_help():
     ### Getting Started
     1. Create an account with a strong password
     2. Upload your media files
-    3. Files are automatically encrypted with AES-256
+    3. New files use salted password-based Fernet encryption
     4. Download and decrypt anytime
     
     ### Features
-    - **End-to-End Encryption** - Only you can decrypt your files
+    - **Encrypted storage** - Files are encrypted on the application host
     - **Compression** - Files are compressed before encryption to save space
     - **Deduplication** - Duplicate files are detected and not stored twice
     - **Activity Logging** - Track all uploads, downloads, and deletions
     - **Secure Storage** - Files stored in encrypted format (.enc)
     
     ### Tips
-    - Use a strong password (8+ characters, mix of letters, numbers, symbols)
+    - Use a strong password (12+ characters; use a unique password)
     - Keep your password safe - we can't recover it
     - Regularly download important files as backups
     - Check activity logs to monitor your vault
     
     ### Security
-    - Passwords are hashed with SHA-256
-    - Files are encrypted with Fernet (AES-256)
-    - All communications are local (no external servers)
+    - New passwords use salted PBKDF2-HMAC-SHA256
+    - New files use Fernet (AES-128-CBC with HMAC-SHA256), with per-file salts and PBKDF2 key derivation
+    - The application processes files on its host; hosted deployments are not end-to-end encryption.
     """)
 
 # =============== MAIN APP ===============
